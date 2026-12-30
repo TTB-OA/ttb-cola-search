@@ -1,6 +1,7 @@
 """Translate raw database rows into the shape the UI expects."""
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from datetime import date, timedelta
 from typing import Any
@@ -434,6 +435,31 @@ def summary_from_row(row: Mapping[str, Any], score: float | None = None) -> Cola
     )
 
 
+_INCHES_WH = re.compile(
+    r"(\d+\.?\d*|\.\d+)\s*inches\s*W\s*X\s*(\d+\.?\d*|\.\d+)\s*inches\s*H", re.IGNORECASE
+)
+
+
+def printed_size(dimensions_txt: str | None, width_px: int | None, height_px: int | None) -> str | None:
+    """The physical label size the application stated, or None when it stated none.
+
+    The pipeline falls back to "{width_px} x {height_px}" when the form gives no
+    size (nearly every label cropped from a paper scan), so text that only repeats
+    the pixel size is not a print size. Wording other than the e-filed
+    "3.5 inches W X 4 inches H" is passed through as written.
+    """
+    text = (dimensions_txt or "").strip()
+    if not text or text in (f"{width_px} x {height_px}", f"{height_px} x {width_px}"):
+        return None
+    match = _INCHES_WH.fullmatch(text)
+    if not match:
+        return text
+    width, height = (float(v) for v in match.groups())
+    if not width or not height:
+        return None
+    return f"{width:g} in wide \u00d7 {height:g} in high"
+
+
 def image_ref_from_row(row: dict[str, Any]) -> ImageRef:
     cola_id = str(row["cola_id"])
     file_name = row["file_name"]
@@ -444,6 +470,7 @@ def image_ref_from_row(row: dict[str, Any]) -> ImageRef:
         url=image_url(cola_id, file_name),
         width_px=row.get("width_px"),
         height_px=row.get("height_px"),
+        printed_size=printed_size(row.get("dimensions_txt"), row.get("width_px"), row.get("height_px")),
         visual_interest_score=row.get("visual_interest_score"),
         visual_interest_rank=row.get("visual_interest_rank"),
     )

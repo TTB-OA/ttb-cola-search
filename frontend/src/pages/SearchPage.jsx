@@ -4,10 +4,12 @@ import Icon from '../components/Icon.jsx';
 import LabelThumb from '../components/LabelThumb.jsx';
 import Combobox, { matchOptions } from '../components/Combobox.jsx';
 import { CatTag } from '../components/Badges.jsx';
+import SearchTips from '../components/SearchTips.jsx';
 import { useTour } from '../components/Tour.jsx';
 import { api, toQuery } from '../lib/api.js';
 import { track } from '../lib/analytics.js';
 import { fmtDate } from '../lib/format.js';
+import { straightenQuotes } from '../lib/queryTerms.js';
 import { setPendingImageSearch } from '../lib/imageSearchStore.js';
 import { useAsync } from '../hooks/useAsync.js';
 import { useDocumentTitle } from '../hooks/useDocumentTitle.js';
@@ -88,10 +90,11 @@ const hasValue = (v) => (Array.isArray(v) ? v.length > 0 : Boolean(v));
 // Turn the form draft into the API/URL query object (camelCase matches the API).
 function draftToParams(draft) {
   const p = {};
-  if (draft.text) p.q = draft.text;
+  if (draft.text) p.q = straightenQuotes(draft.text);
   PASSTHROUGH_KEYS.forEach((k) => {
     if (hasValue(draft[k])) p[k] = draft[k];
   });
+  if (p.labelText) p.labelText = straightenQuotes(p.labelText);
   if (draft.sort && draft.sort !== 'relevance') p.sort = draft.sort;
   return p;
 }
@@ -762,6 +765,7 @@ export default function SearchPage() {
                       Search across brand, product, applicant, permit, submitter, class/type, origin, and TTB ID, plus
                       text recognized on the label artwork. Records matching a field are listed first.
                     </div>
+                    <SearchTips />
                   </div>
 
                   <div className="row between quick-row" style={{ marginTop: 16 }}>

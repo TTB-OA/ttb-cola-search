@@ -1111,7 +1111,7 @@ async def load_detail(cola_id: str) -> ColaDetail:
         raise HTTPException(status_code=404, detail="COLA not found")
 
     images = await fetch_all(
-        "SELECT ci.cola_id, ci.file_name, ci.img_type, ci.width_px, ci.height_px, "
+        "SELECT ci.cola_id, ci.file_name, ci.img_type, ci.width_px, ci.height_px, ci.dimensions_txt, "
         "vi.visual_interest_score, vi.visual_interest_rank "
         "FROM cola_images ci "
         f"{visual_interest_join_sql('ci')} "

@@ -30,6 +30,25 @@ export function termsPattern(terms) {
   return new RegExp(`(${alts.join('|')})`, 'gi');
 }
 
+// The terms found in `text`, in the order they were searched for.
+export function matchedTerms(text, terms) {
+  return (terms || []).filter((t) => matchesTerms(text, [t]));
+}
+
+// Phones type curly quotes by default, which the API reads as punctuation, so a
+// phrase search would silently become a search for the separate words.
+export function straightenQuotes(q) {
+  return String(q || '').replace(/[\u201C\u201D\u201E\u201F]/g, '"');
+}
+
+// The query as prose: quotes the user typed become the quotation marks, and
+// anything else is wrapped in a pair, so a phrase is never quoted twice.
+export function quoteQuery(q) {
+  const s = String(q || '').trim();
+  if (!/"[^"]+"/.test(s)) return `\u201C${s}\u201D`;
+  return s.replace(/"([^"]+)"/g, '\u201C$1\u201D');
+}
+
 export function matchesTerms(text, terms) {
   const re = termsPattern(terms);
   return !!(re && text && re.test(String(text)));

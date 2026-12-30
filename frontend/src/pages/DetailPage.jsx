@@ -4,7 +4,7 @@ import Icon from '../components/Icon.jsx';
 import LabelThumb from '../components/LabelThumb.jsx';
 import { StatusBadge, CatTag } from '../components/Badges.jsx';
 import Highlight from '../components/Highlight.jsx';
-import { matchesTerms, queryTerms } from '../lib/queryTerms.js';
+import { matchedTerms, matchesTerms, queryTerms, quoteQuery } from '../lib/queryTerms.js';
 import { toPct } from '../components/ScoreMeter.jsx';
 import { api, toQuery } from '../lib/api.js';
 import { track } from '../lib/analytics.js';
@@ -437,7 +437,7 @@ function useRenderedImageRect(stageRef, src) {
 const BBOX_BORDER = 2;
 const BBOX_OUTSET = BBOX_BORDER + 1;
 
-function BoundingBox({ item, stageRef, src, isQueryMatch, onClear }) {
+function BoundingBox({ item, stageRef, src, matchText, onClear }) {
   const rect = useRenderedImageRect(stageRef, src);
   if (!rect) return null;
   const b = item.box;
@@ -447,11 +447,16 @@ function BoundingBox({ item, stageRef, src, isQueryMatch, onClear }) {
     width: (b.w / 100) * rect.width + BBOX_OUTSET * 2 + 'px',
     height: (b.h / 100) * rect.height + BBOX_OUTSET * 2 + 'px',
   };
+  // A box starting in the right half hangs its tag from its right edge, and no tag
+  // runs past the image, since searched text can be far longer than the box.
+  const fromRight = b.x > 50;
+  const room = ((fromRight ? b.x + b.w : 100 - b.x) / 100) * rect.width;
+  const tagStyle = { maxWidth: room + BBOX_OUTSET + 'px', ...(fromRight ? { left: 'auto', right: -BBOX_BORDER + 'px' } : null) };
   return (
     <div className="bbox" style={style}>
-      {isQueryMatch ? (
-        <span className="bbox-tag">
-          Query text
+      {matchText ? (
+        <span className="bbox-tag" style={tagStyle}>
+          <span className="bbox-tag-text" title={matchText}>{matchText}</span>
           {onClear && (
             <button
               type="button"
@@ -468,7 +473,7 @@ function BoundingBox({ item, stageRef, src, isQueryMatch, onClear }) {
           )}
         </span>
       ) : (
-        <span className="bbox-tag">
+        <span className="bbox-tag" style={tagStyle}>
           {String(item.type || '').replace(/_/g, ' ')}
           {item.conf != null ? ` · ${Math.round(item.conf * 100)}%` : ''}
         </span>
@@ -481,7 +486,7 @@ function BoundingBox({ item, stageRef, src, isQueryMatch, onClear }) {
 // that pans with the cursor.
 const LB_ZOOM = 2.6;
 
-function Lightbox({ rec, views, file, setFile, hlItem, hlIsMatch, onClearHl, onClose }) {
+function Lightbox({ rec, views, file, setFile, hlItem, hlMatchText, onClearHl, onClose }) {
   const [zoom, setZoom] = useState(null);
   const idx = Math.max(0, views.findIndex((v) => v.img.fileName === file));
   const step = (delta) => {
@@ -539,11 +544,12 @@ function Lightbox({ rec, views, file, setFile, hlItem, hlIsMatch, onClearHl, onC
           >
             <LabelThumb rec={rec} src={cur && cur.url} />
             {hlItem && cur && hlItem.file === cur.fileName && hasBox(hlItem) && (
-              <BoundingBox item={hlItem} stageRef={stageRef} src={cur.url} isQueryMatch={hlIsMatch} onClear={onClearHl} />
+              <BoundingBox item={hlItem} stageRef={stageRef} src={cur.url} matchText={hlMatchText} onClear={onClearHl} />
             )}
           </div>
           <div className="lb-cap">
             <b>{rec.brand}</b> — {view ? view.caption : 'front'} label · TTB ID {rec.ttbId}
+            {cur && cur.printedSize && <> · Printed size {cur.printedSize}</>}
           </div>
         </div>
         {views.length > 1 && (
@@ -723,7 +729,8 @@ export default function DetailPage() {
   const activeView = views.find((v) => v.img.fileName === activeFile) || views[0];
   const currentImage = activeView && activeView.img;
   const showBox = !!(hlItem && currentImage && hlItem.file === currentImage.fileName && hasBox(hlItem));
-  const hlIsMatch = !!(hlItem && matchesTerms(hlItem.text, hlTerms));
+  // Only the searched words this text contains; empty when it is not a match.
+  const hlMatchText = hlItem ? matchedTerms(hlItem.text, hlTerms).join(' ') : '';
   const onOpen = (rid) =>
     navigate(`/cola/${encodeURIComponent(rid)}${q ? `?q=${encodeURIComponent(searchParams.get('q'))}` : ''}`);
   const memberPermit = rec.permitId || rec.permit;
@@ -792,7 +799,7 @@ export default function DetailPage() {
                       item={hlItem}
                       stageRef={mainStageRef}
                       src={currentImage.url}
-                      isQueryMatch={hlIsMatch}
+                      matchText={hlMatchText}
                       onClear={() => setHlItem(null)}
                     />
                   )}
@@ -801,6 +808,11 @@ export default function DetailPage() {
                   </button>
                 </div>
               </div>
+              {currentImage && currentImage.printedSize && (
+                <div className="lv-size" title="Label dimensions as stated on the COLA application">
+                  <b>Printed size</b> {currentImage.printedSize}
+                </div>
+              )}
               <div className="lv-thumbs">
                 {views.map((v) => (
                   <button
@@ -998,9 +1010,10 @@ export default function DetailPage() {
                 <div className="ocr-matchnote">
                   <Icon name="search" size={13} />
                   <span>
-                    Your search “{searchParams.get('q')}” matched{' '}
-                    {matchedItems.length === 1 ? 'this text' : matchedItems.length + ' items'} on the label — highlighted
-                    at left.
+                    Your search {quoteQuery(rawQ)} matched{' '}
+                    {matchedItems.length === 1
+                      ? '1 text item on the label, marked below and highlighted on the image.'
+                      : `${matchedItems.length} text items on the label, marked below. The first is highlighted on the image; select another to see it.`}
                   </span>
                 </div>
               )}
@@ -1123,7 +1136,7 @@ export default function DetailPage() {
           file={currentImage && currentImage.fileName}
           setFile={setActiveFile}
           hlItem={hlItem}
-          hlIsMatch={hlIsMatch}
+          hlMatchText={hlMatchText}
           onClearHl={() => setHlItem(null)}
           onClose={() => setLightbox(false)}
         />
