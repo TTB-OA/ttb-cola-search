@@ -448,7 +448,15 @@ export default function AnalyticsPage() {
   return (
     <div className="wrap an-page">
       <div className="an-head">
-        <h1>Usage dashboard</h1>
+        <div>
+          <h1>Usage dashboard</h1>
+          {!loading && !error && data?.generatedAt ? (
+            <p className="an-asof">
+              Data as of {new Date(data.generatedAt).toLocaleString()}
+              {data.cached ? ' (cached)' : ''}
+            </p>
+          ) : null}
+        </div>
         <div className="an-controls">
           <Seg label="Time range" options={RANGES} value={range} onChange={setRange} />
           <Seg
@@ -663,10 +671,8 @@ export default function AnalyticsPage() {
           </div>
 
           <p className="an-caption">
-            {data?.cached ? 'Served from cache. ' : ''}
-            Data as of {new Date(data.generatedAt).toLocaleString()}. Telemetry takes a
-            few minutes to become queryable, so the most recent bucket may be
-            incomplete.
+            Telemetry takes a few minutes to become queryable, so the most recent
+            bucket may be incomplete.
             {data.interval === '1w'
               ? ' Weekly buckets start on Sunday (UTC), so the first and last weeks cover only part of a week.'
               : ''}

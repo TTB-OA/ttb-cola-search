@@ -9,7 +9,13 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from api.mappers import compact_address, received_date_from_ttb_id, scanned_fields
+from api.mappers import (
+    compact_address,
+    image_ref_from_row,
+    printed_size,
+    received_date_from_ttb_id,
+    scanned_fields,
+)
 
 
 @pytest.mark.parametrize(
@@ -26,6 +32,32 @@ from api.mappers import compact_address, received_date_from_ttb_id, scanned_fiel
 )
 def test_compact_address_drops_empty_parts(raw, expected):
     assert compact_address(raw) == expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (None, None),
+        ("  ", None),
+        ("3.25 inches W X 4 inches H", "3.25 in wide \u00d7 4 in high"),
+        ("00.63 inches W X 05.00 inches H", "0.63 in wide \u00d7 5 in high"),
+        ("12 INCHES W X .5 INCHES H", "12 in wide \u00d7 0.5 in high"),
+        ("0 inches W X 0 inches H", None),
+        # The pipeline's pixel fallback, either way up, is not a print size.
+        ("1000 x 1160", None),
+        ("1160 x 1000", None),
+        # Read off a paper form: kept as written.
+        ("3 3/4 x 4 1/2", "3 3/4 x 4 1/2"),
+        ("95 x 97 mm", "95 x 97 mm"),
+    ],
+)
+def test_printed_size_is_the_stated_size_not_the_pixel_size(raw, expected):
+    assert printed_size(raw, 1000, 1160) == expected
+
+
+def test_image_ref_serializes_printed_size():
+    row = {"cola_id": "1", "file_name": "a.jpg", "dimensions_txt": "3 inches W X 4 inches H"}
+    assert image_ref_from_row(row).model_dump(by_alias=True)["printedSize"] == "3 in wide \u00d7 4 in high"
 
 
 @pytest.mark.parametrize(

@@ -4,7 +4,7 @@ import Icon from '../components/Icon.jsx';
 import LabelThumb from '../components/LabelThumb.jsx';
 import { StatusBadge, CatTag } from '../components/Badges.jsx';
 import Highlight from '../components/Highlight.jsx';
-import { queryTerms } from '../lib/queryTerms.js';
+import { queryTerms, quoteQuery } from '../lib/queryTerms.js';
 import ScoreMeter, { toPct } from '../components/ScoreMeter.jsx';
 import SlowNotice from '../components/SlowNotice.jsx';
 import { api } from '../lib/api.js';
@@ -543,7 +543,7 @@ const CHIP_LABELS = {
 function ActiveChips({ criteria, onClearKey }) {
   const items = [];
   FILTER_KEYS.filter((k) => hasValue(criteria[k])).forEach((k) => {
-    if (k === 'q') items.push({ k, key: k, label: `“${criteria[k]}”` });
+    if (k === 'q') items.push({ k, key: k, label: quoteQuery(criteria[k]) });
     else if (k === 'approvedWithin') items.push({ k, key: k, label: `Approved in the ${yearsLabel(criteria[k])}` });
     else if (Array.isArray(criteria[k]))
       criteria[k].forEach((v) => items.push({ k, value: v, key: `${k}:${v}`, label: `${CHIP_LABELS[k]}: ${v}` }));
