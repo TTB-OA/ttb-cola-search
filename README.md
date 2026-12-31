@@ -579,8 +579,10 @@ and are only issued to jobs running in the `production` environment.
 
 The old `AZURE_CREDENTIALS` and `ACR_PASSWORD` secrets and the `ACR_USERNAME`
 variable are no longer used: remove this repository's access to them, revoke
-that service principal's client secret and Contributor assignment, and have
-the registry owner rotate or disable the ACR admin account.
+that service principal's client secret and Contributor assignment. An app
+provisioned before this change keeps pulling with the ACR admin password until
+*infra* is re-run, so only after the **Registry** (AcrPull) grant below and that
+re-run should the registry owner rotate or disable the ACR admin account.
 
 ### Provision, then deploy
 
