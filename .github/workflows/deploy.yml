@@ -1,6 +1,8 @@
 # Build the container image and push it to the shared ACR, then roll it out to
 # the Container App. Requires infra.yml to have been run first (creates the
-# Container App and its registry credentials).
+# Container App). Azure access is a short-lived OIDC token that the federated
+# credential only issues to jobs in the `production` environment, which is
+# restricted to `main`.
 name: deploy
 
 on:
@@ -29,18 +31,22 @@ env:
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v7
 
-      - name: Azure login (service principal)
+      - name: Azure login (OIDC)
         uses: azure/login@v3
         with:
-          creds: ${{ secrets.AZURE_CREDENTIALS }}
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
       - name: Registry login
-        run: |
-          echo "${{ secrets.ACR_PASSWORD }}" | docker login "$ACR_LOGIN_SERVER" \
-            -u "${{ vars.ACR_USERNAME }}" --password-stdin
+        run: az acr login --name "${ACR_LOGIN_SERVER%%.*}"
 
       - name: Build and push image
         run: |

@@ -3,8 +3,9 @@
 //
 // Creates: Log Analytics, Container Apps managed environment, a user-assigned
 // managed identity, and the Container App. The image is pulled from an existing
-// shared ACR using admin credentials; the app authenticates to Postgres (Entra
-// token) and Blob Storage using the user-assigned identity - no DB passwords.
+// shared ACR with the user-assigned identity (AcrPull, granted once by an
+// admin); the app authenticates to Postgres (Entra token) and Blob Storage with
+// the same identity - no registry or DB passwords.
 //
 // Deploy:  az deployment group create -g <rg> -f infra/main.bicep -p @infra/main.parameters.json
 // ---------------------------------------------------------------------------
@@ -25,14 +26,9 @@ param containerImage string = 'mcr.microsoft.com/k8se/quickstart:latest'
 @description('Container ingress/target port (the port uvicorn listens on).')
 param targetPort int = 8000
 
-// --- Existing container registry (shared; admin auth) ----------------------
-@description('Login server of the existing ACR, e.g. myregistry.azurecr.io')
+// --- Existing container registry (shared; pulled with the app identity) ----
+@description('Login server of the existing ACR, e.g. myregistry.azurecr.io. The app identity needs AcrPull on it.')
 param acrLoginServer string
-@description('Admin username for the existing ACR.')
-param acrUsername string
-@description('Admin password for the existing ACR. Stored as a Container App secret.')
-@secure()
-param acrPassword string
 
 // --- Postgres (Entra token auth; no password) ------------------------------
 param postgresHost string
@@ -95,7 +91,7 @@ param analyticsDashboardEnabled bool = false
 @description('Existing Key Vault in this resource group (access-policy model) holding the dashboard password.')
 param keyVaultName string
 
-@description('Key Vault secret used as the /analytics dashboard token. The app identity is granted get on secrets.')
+@description('Key Vault secret used as the /analytics dashboard token. The app identity needs get on secrets, granted once by an admin.')
 param analyticsDashboardTokenSecretName string = 'ttb-admin-password'
 
 param minReplicas int = 1
@@ -169,25 +165,11 @@ resource identity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' 
   location: location
 }
 
+// Shared vault, referenced only. The identity's 'get' policy is granted once by an
+// admin (see README): writing access policies here would let the deploy identity
+// grant itself any secret in the vault.
 resource keyVault 'Microsoft.KeyVault/vaults@2023-07-01' existing = {
   name: keyVaultName
-}
-
-// 'add' merges into the vault's existing policies instead of replacing them.
-resource keyVaultSecretsAccess 'Microsoft.KeyVault/vaults/accessPolicies@2023-07-01' = {
-  parent: keyVault
-  name: 'add'
-  properties: {
-    accessPolicies: [
-      {
-        tenantId: subscription().tenantId
-        objectId: identity.properties.principalId
-        permissions: {
-          secrets: ['get']
-        }
-      }
-    ]
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -213,7 +195,6 @@ resource env 'Microsoft.App/managedEnvironments@2024-03-01' = {
 resource app 'Microsoft.App/containerApps@2024-03-01' = {
   name: appName
   location: location
-  dependsOn: [keyVaultSecretsAccess]
   identity: {
     type: 'UserAssigned'
     userAssignedIdentities: {
@@ -233,16 +214,11 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = {
       registries: [
         {
           server: acrLoginServer
-          username: acrUsername
-          passwordSecretRef: 'acr-password'
+          identity: identity.id
         }
       ]
       secrets: concat(
         [
-          {
-            name: 'acr-password'
-            value: acrPassword
-          }
           {
             name: 'appinsights-connection-string'
             value: appInsights.properties.ConnectionString
