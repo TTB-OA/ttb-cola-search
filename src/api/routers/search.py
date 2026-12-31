@@ -2,10 +2,13 @@
 per-COLA similar labels."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import time
 from collections import OrderedDict
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
@@ -45,6 +48,50 @@ def _embedding_search_limiter() -> SlidingWindowLimiter:
             settings.image_search_rate_window_seconds,
         )
     return _limiter
+
+
+_similar_limiter: SlidingWindowLimiter | None = None
+
+
+def _similar_search_limiter() -> SlidingWindowLimiter:
+    """Similar labels spend no embedding call, so they get their own bucket."""
+    global _similar_limiter
+    if _similar_limiter is None:
+        settings = get_settings()
+        _similar_limiter = SlidingWindowLimiter(
+            settings.similar_rate_limit,
+            settings.similar_rate_window_seconds,
+        )
+    return _similar_limiter
+
+
+# Every ANN statement can hold a pooled connection for up to
+# ann_statement_timeout_ms, so cap how many run at once and leave the rest of the
+# pool to ordinary search and detail queries. Excess requests wait this long for
+# a slot, holding no connection, and are then refused.
+_ANN_QUEUE_SECONDS = 5.0
+_ann_gate: asyncio.Semaphore | None = None
+
+
+@asynccontextmanager
+async def _ann_slot() -> AsyncIterator[None]:
+    global _ann_gate
+    if _ann_gate is None:
+        _ann_gate = asyncio.Semaphore(get_settings().ann_max_concurrency)
+    gate = _ann_gate
+    try:
+        await asyncio.wait_for(gate.acquire(), _ANN_QUEUE_SECONDS)
+    except TimeoutError:
+        raise HTTPException(
+            status_code=429,
+            detail="Label matching is busy right now. Please try again in a few seconds.",
+            headers={"Retry-After": str(math.ceil(_ANN_QUEUE_SECONDS))},
+        ) from None
+    try:
+        yield
+    finally:
+        gate.release()
+
 
 # A COLA carries several images, and the commodity filter is applied after
 # de-duplication, so the ANN scan has to return more candidates than requested.
@@ -92,30 +139,47 @@ _query_vector_cache: OrderedDict[str, str] = OrderedDict()
 _describe_cache: OrderedDict[tuple[str | None, int, str], tuple[float, list[ColaSummary]]] = (
     OrderedDict()
 )
+# (cola_id, scope, limit) -> (expires_at, items)
+_similar_cache: OrderedDict[tuple[str, str, int], tuple[float, list[ColaSummary]]] = (
+    OrderedDict()
+)
 
 
-def cached_describe(key: tuple[str | None, int, str]) -> list[ColaSummary] | None:
-    hit = _describe_cache.get(key)
+def _cache_get(
+    cache: OrderedDict[Any, tuple[float, list[ColaSummary]]], key: Any
+) -> list[ColaSummary] | None:
+    hit = cache.get(key)
     if hit is None:
         return None
     expires_at, items = hit
     if expires_at < time.monotonic():
-        del _describe_cache[key]
+        del cache[key]
         return None
-    _describe_cache.move_to_end(key)
+    cache.move_to_end(key)
     return items
 
 
-def store_describe(key: tuple[str | None, int, str], items: list[ColaSummary]) -> None:
+def _cache_put(
+    cache: OrderedDict[Any, tuple[float, list[ColaSummary]]], key: Any, items: list[ColaSummary]
+) -> None:
     settings = get_settings()
-    _describe_cache[key] = (time.monotonic() + settings.describe_cache_seconds, items)
-    _describe_cache.move_to_end(key)
-    while len(_describe_cache) > settings.describe_cache_size:
-        _describe_cache.popitem(last=False)
+    cache[key] = (time.monotonic() + settings.describe_cache_seconds, items)
+    cache.move_to_end(key)
+    while len(cache) > settings.describe_cache_size:
+        cache.popitem(last=False)
+
+
+def cached_describe(key: tuple[str | None, int, str]) -> list[ColaSummary] | None:
+    return _cache_get(_describe_cache, key)
+
+
+def store_describe(key: tuple[str | None, int, str], items: list[ColaSummary]) -> None:
+    _cache_put(_describe_cache, key, items)
 
 
 def reset_describe_cache() -> None:
     _describe_cache.clear()
+    _similar_cache.clear()
 
 
 def normalize_query(text: str) -> str:
@@ -232,7 +296,7 @@ async def _nearest_by_vector(
 
     # ef_search has to exceed the candidate LIMIT or HNSW recall collapses.
     ef_search = min(1000, max(_HNSW_EF_SEARCH, candidates))
-    async with transaction_cursor() as cur:
+    async with _ann_slot(), transaction_cursor() as cur:
         await cur.execute(SQL("SET LOCAL hnsw.ef_search TO {}").format(Literal(ef_search)))
         # Without this the scan stops at the first ef_search tuples, so the permit and
         # commodity filters below can starve the result set. It also lets the search
@@ -423,6 +487,7 @@ async def search_by_description(
 
 @router.get("/colas/{cola_id}/similar", response_model=list[ColaSummary])
 async def similar_colas(
+    request: Request,
     cola_id: str,
     limit: int = Query(default=12, ge=1, le=48),
     scope: str = Query(
@@ -434,6 +499,23 @@ async def similar_colas(
         ),
     ),
 ) -> list[ColaSummary]:
+    # Checked before any database work: this route runs the same ANN scan as the
+    # embedding searches, just without the embedding call.
+    retry_after = _similar_search_limiter().check(
+        client_key(request, get_settings().trust_forwarded_for)
+    )
+    if retry_after is not None:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many similar-label requests. Please wait a moment and try again.",
+            headers={"Retry-After": str(max(1, math.ceil(retry_after)))},
+        )
+    # Consulted after the limiter so a cache hit cannot be used to bypass it.
+    cache_key = (cola_id, scope, limit)
+    cached = _cache_get(_similar_cache, cache_key)
+    if cached is not None:
+        return cached
+
     seed = await fetch_one(
         "SELECT ci.image_feature_vector::text AS vec FROM cola_images ci "
         f"{visual_interest_hero_join_sql('ci')} "
@@ -456,7 +538,7 @@ async def similar_colas(
             return []
         permit_mode = "same" if scope == "member" else "other"
 
-    return await _nearest_by_vector(
+    items = await _nearest_by_vector(
         seed["vec"],
         limit=limit,
         commodity_code=None,
@@ -464,3 +546,5 @@ async def similar_colas(
         permit_num=permit_num,
         permit_mode=permit_mode,
     )
+    _cache_put(_similar_cache, cache_key, items)
+    return items
