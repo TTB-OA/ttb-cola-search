@@ -5,9 +5,9 @@ description = "Search the TTB Public COLA Registry"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
-    "aiohttp>=3.14.3",
+    "aiohttp>=3.14.4",
     "azure-identity>=1.25.3",
-    "azure-monitor-opentelemetry>=1.8.9",
+    "azure-monitor-opentelemetry>=1.8.13",
     "azure-monitor-query>=2.0.0",
     "azure-storage-blob>=12.30.0",
     "certifi>=2026.10.19",
