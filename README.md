@@ -435,9 +435,10 @@ Enabling it takes four things:
 1. `ANALYTICS_DASHBOARD_ENABLED=true` (Bicep parameter `analyticsDashboardEnabled`).
 2. `ANALYTICS_DASHBOARD_TOKEN` — read from the `ttb-admin-password` secret in
    Key Vault `ttb-keyvault-testing` (Bicep parameters `keyVaultName` /
-   `analyticsDashboardTokenSecretName`). The Bicep grants the app identity
-   `get` on secrets and wires a Key Vault reference, so rotate the secret in
-   the vault and restart the revision. The page prompts for it and keeps it in
+   `analyticsDashboardTokenSecretName`). The Bicep wires a Key Vault reference;
+   the app identity's `get` on secrets is a one-time admin grant (see the
+   deployment section). To rotate, change the secret in the vault and restart
+   the revision. The page prompts for it and keeps it in
    `sessionStorage`; the API expects `Authorization: Bearer <token>`.
 3. `LOG_ANALYTICS_WORKSPACE_ID` — Bicep passes `logs.properties.customerId`
    automatically. This is the workspace GUID, not the ARM resource id.
@@ -556,8 +557,9 @@ and are only issued to jobs running in the `production` environment.
    `repo:TTB-OA/ttb-cola-search:environment:production`, audience
    `api://AzureADTokenExchange`. Give it only what this app needs:
    **AcrPush** on the shared ACR, plus rights to deploy this app's resources in
-   the resource group (the Bicep also adds a Key Vault access policy for the
-   app identity). Do not create a client secret for it.
+   the resource group and **Reader** on the Key Vault. Do not let it write Key
+   Vault access policies: the vault is shared, so that would let it grant itself
+   any secret in it. Do not create a client secret for it.
 
 3. **GitHub secrets** (on the `production` environment or the repository):
    - `GEMINI_API_KEY` — embedding provider key (optional; stored as a Container
@@ -618,6 +620,16 @@ the ACR admin password until *infra* is re-run, so do that after the
       --assignee-object-id <identity principalId> --assignee-principal-type ServicePrincipal \
       --role AcrPull \
       --scope <ACR resource ID>
+    ```
+
+  - **Key Vault:** allow the identity to read secrets, for the `/analytics`
+    dashboard password. When provisioning from scratch, the first *infra* run
+    creates the identity but can fail on the Container App until this is
+    granted; grant it, then re-run *infra*:
+
+    ```bash
+    az keyvault set-policy -n <key vault name> \
+      --object-id <identity principalId> --secret-permissions get
     ```
 
 - **Deploy (automatic):** pushes to `main` that touch app code trigger the

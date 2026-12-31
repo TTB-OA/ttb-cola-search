@@ -91,7 +91,7 @@ param analyticsDashboardEnabled bool = false
 @description('Existing Key Vault in this resource group (access-policy model) holding the dashboard password.')
 param keyVaultName string
 
-@description('Key Vault secret used as the /analytics dashboard token. The app identity is granted get on secrets.')
+@description('Key Vault secret used as the /analytics dashboard token. The app identity needs get on secrets, granted once by an admin.')
 param analyticsDashboardTokenSecretName string = 'ttb-admin-password'
 
 param minReplicas int = 1
@@ -165,25 +165,11 @@ resource identity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' 
   location: location
 }
 
+// Shared vault, referenced only. The identity's 'get' policy is granted once by an
+// admin (see README): writing access policies here would let the deploy identity
+// grant itself any secret in the vault.
 resource keyVault 'Microsoft.KeyVault/vaults@2023-07-01' existing = {
   name: keyVaultName
-}
-
-// 'add' merges into the vault's existing policies instead of replacing them.
-resource keyVaultSecretsAccess 'Microsoft.KeyVault/vaults/accessPolicies@2023-07-01' = {
-  parent: keyVault
-  name: 'add'
-  properties: {
-    accessPolicies: [
-      {
-        tenantId: subscription().tenantId
-        objectId: identity.properties.principalId
-        permissions: {
-          secrets: ['get']
-        }
-      }
-    ]
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -209,7 +195,6 @@ resource env 'Microsoft.App/managedEnvironments@2024-03-01' = {
 resource app 'Microsoft.App/containerApps@2024-03-01' = {
   name: appName
   location: location
-  dependsOn: [keyVaultSecretsAccess]
   identity: {
     type: 'UserAssigned'
     userAssignedIdentities: {
