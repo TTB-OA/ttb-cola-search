@@ -38,7 +38,13 @@ def configure_telemetry(settings: Settings) -> bool:
     )
     # The Azure SDKs log every token request and HTTP round trip at INFO, which
     # is both noise and per-GB ingestion cost.
-    for noisy in ("azure.core.pipeline.policies.http_logging_policy", "azure.identity"):
+    # The exporter also logs each successful send, and that record is exported in
+    # turn: a loop that wrote ~80k AppTraces rows a day.
+    for noisy in (
+        "azure.core.pipeline.policies.http_logging_policy",
+        "azure.identity",
+        "azure.monitor.opentelemetry.exporter",
+    ):
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
     if _configured:
