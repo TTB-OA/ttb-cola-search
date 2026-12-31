@@ -435,9 +435,10 @@ Enabling it takes four things:
 1. `ANALYTICS_DASHBOARD_ENABLED=true` (Bicep parameter `analyticsDashboardEnabled`).
 2. `ANALYTICS_DASHBOARD_TOKEN` — read from the `ttb-admin-password` secret in
    Key Vault `ttb-keyvault-testing` (Bicep parameters `keyVaultName` /
-   `analyticsDashboardTokenSecretName`). The Bicep grants the app identity
-   `get` on secrets and wires a Key Vault reference, so rotate the secret in
-   the vault and restart the revision. The page prompts for it and keeps it in
+   `analyticsDashboardTokenSecretName`). The Bicep wires a Key Vault reference;
+   the app identity's `get` on secrets is a one-time admin grant (see the
+   deployment section). To rotate, change the secret in the vault and restart
+   the revision. The page prompts for it and keeps it in
    `sessionStorage`; the API expects `Authorization: Bearer <token>`.
 3. `LOG_ANALYTICS_WORKSPACE_ID` — Bicep passes `logs.properties.customerId`
    automatically. This is the workspace GUID, not the ARM resource id.
@@ -530,7 +531,7 @@ The app ships as a single container: a multi-stage build compiles the Vite SPA
 built SPA (single-origin) via `uvicorn`. At runtime it authenticates to Azure
 Database for PostgreSQL (Entra token) and Blob Storage using a **user-assigned
 managed identity** — no passwords or connection strings are stored. The image is
-pulled from an **existing shared ACR** using registry admin credentials.
+pulled from an **existing shared ACR** with the same identity (AcrPull).
 
 ### What gets created (`infra/main.bicep`)
 
@@ -541,31 +542,51 @@ Adjust defaults in [`infra/main.parameters.json`](infra/main.parameters.json).
 
 ### One-time setup
 
-The pipeline authenticates with a service principal (`azure/login` `creds:`) and
-pulls images with the shared ACR's admin credentials, so no OIDC app or role
-assignment is required — the SP just needs **Contributor** on the target
-resource group.
+Both workflows log in to Azure with OIDC (`azure/login` with `client-id`), so no
+client secret or registry password is stored in GitHub. Tokens are short-lived
+and are only issued to jobs running in the `production` environment.
 
-1. **GitHub secrets** (Settings → Secrets and variables → Actions — these already
-   exist at the organization level):
-   - `AZURE_CREDENTIALS` — service principal JSON blob (the classic
-     `az ad sp create-for-rbac --sdk-auth` output)
-   - `ACR_PASSWORD` — admin password for the shared ACR (stored as a Container
-     App secret for image pulls)
+1. **GitHub environment `production`** (Settings → Environments): set
+   *Deployment branches* to **Selected branches → `main`** (add required
+   reviewers if you want an approval gate). This restriction is what stops a
+   run on any other branch from getting Azure access.
+
+2. **Deploy identity:** an Entra app registration (or user-assigned managed
+   identity) with a federated credential for issuer
+   `https://token.actions.githubusercontent.com`, subject
+   `repo:TTB-OA/ttb-cola-search:environment:production`, audience
+   `api://AzureADTokenExchange`. Give it only what this app needs:
+   **AcrPush** on the shared ACR, plus rights to deploy this app's resources in
+   the resource group and **Reader** on the Key Vault. Do not let it write Key
+   Vault access policies: the vault is shared, so that would let it grant itself
+   any secret in it. Do not create a client secret for it.
+
+3. **GitHub secrets** (on the `production` environment or the repository):
    - `GEMINI_API_KEY` — embedding provider key (optional; stored as a Container
      App secret). Leave unset to disable image/vector search.
+   - `ANALYTICS_SALT` — salt for pseudonymous session ids (optional).
 
-2. **GitHub variables:**
+4. **GitHub variables:**
+   - `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` — the deploy
+     identity from step 2 (not secrets)
    - `AZURE_RESOURCE_GROUP` — existing target resource group
      (e.g. `ttb-public-testing-resource-group`)
    - `ACR_LOGIN_SERVER` — e.g. `myregistry.azurecr.io`
-   - `ACR_USERNAME` — ACR admin username
    - `PG_HOST`, `PG_PORT`, `PG_SSLMODE` — Postgres connection settings
    - `PG_DATABASE`, `PG_SCHEMA` — target database and schema (e.g.
      `ttb-public-cola-registry` / `pcr-prod`)
    - `PG_USER` — Entra principal the app logs in as. **Must equal the managed
      identity name** created by the infra deploy: `<namePrefix>-app-id`
      (e.g. `ttb-pcr-app-id`).
+
+The old `AZURE_CREDENTIALS` and `ACR_PASSWORD` secrets and the `ACR_USERNAME`
+variable are no longer used: remove this repository's access to them. They are
+organization-level and the ACR is shared, so before the service principal's
+client secret and Contributor assignment are revoked and the ACR admin account
+is rotated or disabled, confirm with their owners which other repositories and
+apps still use them and move those off first. This app also keeps pulling with
+the ACR admin password until *infra* is re-run, so do that after the
+**Registry** (AcrPull) grant below and that re-run.
 
 ### Provision, then deploy
 
@@ -590,10 +611,31 @@ resource group.
       --scope <storage account resource ID>
     ```
 
+  - **Registry:** assign **AcrPull** to the identity on the shared ACR so the
+    app can pull its image (no registry password is stored). For an app
+    provisioned before this change, do this before re-running *infra*:
+
+    ```bash
+    az role assignment create \
+      --assignee-object-id <identity principalId> --assignee-principal-type ServicePrincipal \
+      --role AcrPull \
+      --scope <ACR resource ID>
+    ```
+
+  - **Key Vault:** allow the identity to read secrets, for the `/analytics`
+    dashboard password. When provisioning from scratch, the first *infra* run
+    creates the identity but can fail on the Container App until this is
+    granted; grant it, then re-run *infra*:
+
+    ```bash
+    az keyvault set-policy -n <key vault name> \
+      --object-id <identity principalId> --secret-permissions get
+    ```
+
 - **Deploy (automatic):** pushes to `main` that touch app code trigger the
   **deploy** workflow, which builds the image, pushes it to the shared ACR
-  (`docker build`/`docker push`), and rolls it out (`az containerapp update`).
-  You can also run it manually.
+  (`az acr login`, `docker build`/`docker push`), and rolls it out
+  (`az containerapp update`). You can also run it manually from `main`.
 
 ### Build/run the container locally (optional)
 
