@@ -578,11 +578,13 @@ and are only issued to jobs running in the `production` environment.
      (e.g. `ttb-pcr-app-id`).
 
 The old `AZURE_CREDENTIALS` and `ACR_PASSWORD` secrets and the `ACR_USERNAME`
-variable are no longer used: remove this repository's access to them, revoke
-that service principal's client secret and Contributor assignment. An app
-provisioned before this change keeps pulling with the ACR admin password until
-*infra* is re-run, so only after the **Registry** (AcrPull) grant below and that
-re-run should the registry owner rotate or disable the ACR admin account.
+variable are no longer used: remove this repository's access to them. They are
+organization-level and the ACR is shared, so before the service principal's
+client secret and Contributor assignment are revoked and the ACR admin account
+is rotated or disabled, confirm with their owners which other repositories and
+apps still use them and move those off first. This app also keeps pulling with
+the ACR admin password until *infra* is re-run, so do that after the
+**Registry** (AcrPull) grant below and that re-run.
 
 ### Provision, then deploy
 
