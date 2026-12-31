@@ -3,8 +3,9 @@
 //
 // Creates: Log Analytics, Container Apps managed environment, a user-assigned
 // managed identity, and the Container App. The image is pulled from an existing
-// shared ACR using admin credentials; the app authenticates to Postgres (Entra
-// token) and Blob Storage using the user-assigned identity - no DB passwords.
+// shared ACR with the user-assigned identity (AcrPull, granted once by an
+// admin); the app authenticates to Postgres (Entra token) and Blob Storage with
+// the same identity - no registry or DB passwords.
 //
 // Deploy:  az deployment group create -g <rg> -f infra/main.bicep -p @infra/main.parameters.json
 // ---------------------------------------------------------------------------
@@ -25,14 +26,9 @@ param containerImage string = 'mcr.microsoft.com/k8se/quickstart:latest'
 @description('Container ingress/target port (the port uvicorn listens on).')
 param targetPort int = 8000
 
-// --- Existing container registry (shared; admin auth) ----------------------
-@description('Login server of the existing ACR, e.g. myregistry.azurecr.io')
+// --- Existing container registry (shared; pulled with the app identity) ----
+@description('Login server of the existing ACR, e.g. myregistry.azurecr.io. The app identity needs AcrPull on it.')
 param acrLoginServer string
-@description('Admin username for the existing ACR.')
-param acrUsername string
-@description('Admin password for the existing ACR. Stored as a Container App secret.')
-@secure()
-param acrPassword string
 
 // --- Postgres (Entra token auth; no password) ------------------------------
 param postgresHost string
@@ -233,16 +229,11 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = {
       registries: [
         {
           server: acrLoginServer
-          username: acrUsername
-          passwordSecretRef: 'acr-password'
+          identity: identity.id
         }
       ]
       secrets: concat(
         [
-          {
-            name: 'acr-password'
-            value: acrPassword
-          }
           {
             name: 'appinsights-connection-string'
             value: appInsights.properties.ConnectionString

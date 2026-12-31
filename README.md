@@ -530,7 +530,7 @@ The app ships as a single container: a multi-stage build compiles the Vite SPA
 built SPA (single-origin) via `uvicorn`. At runtime it authenticates to Azure
 Database for PostgreSQL (Entra token) and Blob Storage using a **user-assigned
 managed identity** — no passwords or connection strings are stored. The image is
-pulled from an **existing shared ACR** using registry admin credentials.
+pulled from an **existing shared ACR** with the same identity (AcrPull).
 
 ### What gets created (`infra/main.bicep`)
 
@@ -541,31 +541,46 @@ Adjust defaults in [`infra/main.parameters.json`](infra/main.parameters.json).
 
 ### One-time setup
 
-The pipeline authenticates with a service principal (`azure/login` `creds:`) and
-pulls images with the shared ACR's admin credentials, so no OIDC app or role
-assignment is required — the SP just needs **Contributor** on the target
-resource group.
+Both workflows log in to Azure with OIDC (`azure/login` with `client-id`), so no
+client secret or registry password is stored in GitHub. Tokens are short-lived
+and are only issued to jobs running in the `production` environment.
 
-1. **GitHub secrets** (Settings → Secrets and variables → Actions — these already
-   exist at the organization level):
-   - `AZURE_CREDENTIALS` — service principal JSON blob (the classic
-     `az ad sp create-for-rbac --sdk-auth` output)
-   - `ACR_PASSWORD` — admin password for the shared ACR (stored as a Container
-     App secret for image pulls)
+1. **GitHub environment `production`** (Settings → Environments): set
+   *Deployment branches* to **Selected branches → `main`** (add required
+   reviewers if you want an approval gate). This restriction is what stops a
+   run on any other branch from getting Azure access.
+
+2. **Deploy identity:** an Entra app registration (or user-assigned managed
+   identity) with a federated credential for issuer
+   `https://token.actions.githubusercontent.com`, subject
+   `repo:TTB-OA/ttb-cola-search:environment:production`, audience
+   `api://AzureADTokenExchange`. Give it only what this app needs:
+   **AcrPush** on the shared ACR, plus rights to deploy this app's resources in
+   the resource group (the Bicep also adds a Key Vault access policy for the
+   app identity). Do not create a client secret for it.
+
+3. **GitHub secrets** (on the `production` environment or the repository):
    - `GEMINI_API_KEY` — embedding provider key (optional; stored as a Container
      App secret). Leave unset to disable image/vector search.
+   - `ANALYTICS_SALT` — salt for pseudonymous session ids (optional).
 
-2. **GitHub variables:**
+4. **GitHub variables:**
+   - `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` — the deploy
+     identity from step 2 (not secrets)
    - `AZURE_RESOURCE_GROUP` — existing target resource group
      (e.g. `ttb-public-testing-resource-group`)
    - `ACR_LOGIN_SERVER` — e.g. `myregistry.azurecr.io`
-   - `ACR_USERNAME` — ACR admin username
    - `PG_HOST`, `PG_PORT`, `PG_SSLMODE` — Postgres connection settings
    - `PG_DATABASE`, `PG_SCHEMA` — target database and schema (e.g.
      `ttb-public-cola-registry` / `pcr-prod`)
    - `PG_USER` — Entra principal the app logs in as. **Must equal the managed
      identity name** created by the infra deploy: `<namePrefix>-app-id`
      (e.g. `ttb-pcr-app-id`).
+
+The old `AZURE_CREDENTIALS` and `ACR_PASSWORD` secrets and the `ACR_USERNAME`
+variable are no longer used: remove this repository's access to them, revoke
+that service principal's client secret and Contributor assignment, and have
+the registry owner rotate or disable the ACR admin account.
 
 ### Provision, then deploy
 
@@ -590,10 +605,21 @@ resource group.
       --scope <storage account resource ID>
     ```
 
+  - **Registry:** assign **AcrPull** to the identity on the shared ACR so the
+    app can pull its image (no registry password is stored). For an app
+    provisioned before this change, do this before re-running *infra*:
+
+    ```bash
+    az role assignment create \
+      --assignee-object-id <identity principalId> --assignee-principal-type ServicePrincipal \
+      --role AcrPull \
+      --scope <ACR resource ID>
+    ```
+
 - **Deploy (automatic):** pushes to `main` that touch app code trigger the
   **deploy** workflow, which builds the image, pushes it to the shared ACR
-  (`docker build`/`docker push`), and rolls it out (`az containerapp update`).
-  You can also run it manually.
+  (`az acr login`, `docker build`/`docker push`), and rolls it out
+  (`az containerapp update`). You can also run it manually from `main`.
 
 ### Build/run the container locally (optional)
 
