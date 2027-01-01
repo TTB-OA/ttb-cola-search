@@ -17,15 +17,26 @@ from api.main import app  # noqa: E402
 from api.routers import search  # noqa: E402
 
 
+def reset():
+    search._limiter = None
+    search._similar_limiter = None
+    search._ann_gate = None
+    search._image_vector_cache.clear()
+    search.reset_describe_cache()
+
+
 @pytest.fixture(autouse=True)
 def clean():
-    search._similar_limiter = None
-    search._ann_gate = None
-    search.reset_describe_cache()
+    reset()
     yield
-    search._similar_limiter = None
-    search._ann_gate = None
-    search.reset_describe_cache()
+    reset()
+
+
+def set_ann_timeout(monkeypatch, milliseconds: int) -> None:
+    settings = search.get_settings().model_copy(
+        update={"ann_statement_timeout_ms": milliseconds}
+    )
+    monkeypatch.setattr(search, "get_settings", lambda: settings)
 
 
 @pytest.fixture
@@ -104,7 +115,7 @@ def test_concurrent_ann_statements_are_capped(monkeypatch):
         hold = asyncio.Event()
         counts = stub_db(monkeypatch, hold)
         search._ann_gate = asyncio.Semaphore(1)
-        monkeypatch.setattr(search, "_ANN_QUEUE_SECONDS", 0.05)
+        set_ann_timeout(monkeypatch, 50)
 
         first = asyncio.create_task(search._nearest_by_vector("[0.1]", 8, None, "C1"))
         await asyncio.sleep(0)
@@ -141,3 +152,74 @@ def test_a_queued_ann_request_runs_once_a_slot_frees(monkeypatch):
         assert counts["transactions"] == 2
 
     asyncio.run(scenario())
+
+
+def test_a_queued_request_may_wait_as_long_as_one_statement_may_run(monkeypatch):
+    """A cold scan takes 5-10 s, so a shorter wait refuses requests it need not."""
+    waits = []
+
+    async def record(awaitable, timeout):
+        waits.append(timeout)
+        return await awaitable
+
+    stub_db(monkeypatch)
+    monkeypatch.setattr(search.asyncio, "wait_for", record)
+    asyncio.run(search._nearest_by_vector("[0.1]", 8, None, "C1"))
+
+    assert waits == [search.get_settings().ann_statement_timeout_ms / 1000]
+    assert waits[0] > 10
+
+
+def stub_embedder(monkeypatch) -> list[tuple[bytes, str]]:
+    calls: list[tuple[bytes, str]] = []
+
+    class FakeEmbedder:
+        async def embed_image(self, data, mime_type="image/jpeg"):
+            calls.append((data, mime_type))
+            return [0.1] * search.get_settings().embedding_dim
+
+    monkeypatch.setattr(search, "get_embedder", FakeEmbedder)
+    return calls
+
+
+def post_image(client, data: bytes, mime_type: str = "image/png"):
+    return client.post("/api/search/image", files={"file": ("label.png", data, mime_type)})
+
+
+def test_retrying_a_refused_image_search_does_not_embed_again(client, monkeypatch):
+    counts = stub_db(monkeypatch)
+    calls = stub_embedder(monkeypatch)
+
+    with monkeypatch.context() as busy:
+        set_ann_timeout(busy, 10)
+        busy.setattr(search, "_ann_gate", asyncio.Semaphore(0))
+        refused = post_image(client, b"artwork")
+    assert refused.status_code == 429
+    assert int(refused.headers["Retry-After"]) >= 1
+    assert counts["transactions"] == 0
+
+    assert post_image(client, b"artwork").status_code == 200
+    assert counts["transactions"] == 1
+    assert len(calls) == 1
+
+
+def test_different_uploads_are_embedded_separately(client, monkeypatch):
+    stub_db(monkeypatch)
+    calls = stub_embedder(monkeypatch)
+    for data, mime_type in ((b"one", "image/png"), (b"two", "image/png"), (b"one", "image/jpeg")):
+        assert post_image(client, data, mime_type).status_code == 200
+    assert calls == [(b"one", "image/png"), (b"two", "image/png"), (b"one", "image/jpeg")]
+
+
+def test_a_cached_image_still_counts_against_the_limit(client, monkeypatch):
+    stub_db(monkeypatch)
+    stub_embedder(monkeypatch)
+    monkeypatch.setattr(search, "_limiter", search.SlidingWindowLimiter(2, 60))
+    assert [post_image(client, b"artwork").status_code for _ in range(3)] == [200, 200, 429]
+
+
+def test_the_image_vector_cache_is_bounded(monkeypatch):
+    monkeypatch.setattr(search, "_QUERY_VECTOR_CACHE_SIZE", 2)
+    for key in ("a", "b", "c"):
+        search._vector_put(search._image_vector_cache, key, key)
+    assert list(search._image_vector_cache) == ["b", "c"]

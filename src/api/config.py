@@ -113,7 +113,8 @@ class Settings(BaseSettings):
     # timeout, so a late answer beats a 504 while the index is out of cache.
     ann_statement_timeout_ms: int = 45000
     # ANN statements allowed to run at once per replica, kept well below
-    # postgres_pool_max so slow scans cannot starve every other query.
+    # postgres_pool_max so slow scans cannot starve every other query. Requests
+    # past the cap wait up to ann_statement_timeout_ms for a slot.
     ann_max_concurrency: int = 4
     # Describe results are cached per normalised query for this long (similar
     # labels per id, scope and limit share the same TTL and size). The
