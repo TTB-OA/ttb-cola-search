@@ -3,6 +3,7 @@ per-COLA similar labels."""
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import math
 import time
@@ -67,25 +68,27 @@ def _similar_search_limiter() -> SlidingWindowLimiter:
 
 # Every ANN statement can hold a pooled connection for up to
 # ann_statement_timeout_ms, so cap how many run at once and leave the rest of the
-# pool to ordinary search and detail queries. Excess requests wait this long for
-# a slot, holding no connection, and are then refused.
-_ANN_QUEUE_SECONDS = 5.0
+# pool to ordinary search and detail queries. Excess requests wait for a slot,
+# holding no connection, for as long as one statement may run: a shorter wait
+# would refuse requests behind a cold scan that is about to finish.
+_ANN_RETRY_AFTER_SECONDS = 5
 _ann_gate: asyncio.Semaphore | None = None
 
 
 @asynccontextmanager
 async def _ann_slot() -> AsyncIterator[None]:
     global _ann_gate
+    settings = get_settings()
     if _ann_gate is None:
-        _ann_gate = asyncio.Semaphore(get_settings().ann_max_concurrency)
+        _ann_gate = asyncio.Semaphore(settings.ann_max_concurrency)
     gate = _ann_gate
     try:
-        await asyncio.wait_for(gate.acquire(), _ANN_QUEUE_SECONDS)
+        await asyncio.wait_for(gate.acquire(), settings.ann_statement_timeout_ms / 1000)
     except TimeoutError:
         raise HTTPException(
             status_code=429,
             detail="Label matching is busy right now. Please try again in a few seconds.",
-            headers={"Retry-After": str(math.ceil(_ANN_QUEUE_SECONDS))},
+            headers={"Retry-After": str(_ANN_RETRY_AFTER_SECONDS)},
         ) from None
     try:
         yield
@@ -134,6 +137,8 @@ _ANN_WORK_MEM = "64MB"
 
 _QUERY_VECTOR_CACHE_SIZE = 256
 _query_vector_cache: OrderedDict[str, str] = OrderedDict()
+# Keyed by a digest of the upload, so neither the image nor its name is retained.
+_image_vector_cache: OrderedDict[str, str] = OrderedDict()
 
 # (commodity, limit, normalised query) -> (expires_at, items)
 _describe_cache: OrderedDict[tuple[str | None, int, str], tuple[float, list[ColaSummary]]] = (
@@ -186,18 +191,30 @@ def normalize_query(text: str) -> str:
     return " ".join(text.lower().split())
 
 
-def cached_query_vector(key: str) -> str | None:
-    literal = _query_vector_cache.get(key)
+def _vector_get(cache: OrderedDict[str, str], key: str) -> str | None:
+    literal = cache.get(key)
     if literal is not None:
-        _query_vector_cache.move_to_end(key)
+        cache.move_to_end(key)
     return literal
 
 
+def _vector_put(cache: OrderedDict[str, str], key: str, literal: str) -> None:
+    cache[key] = literal
+    cache.move_to_end(key)
+    while len(cache) > _QUERY_VECTOR_CACHE_SIZE:
+        cache.popitem(last=False)
+
+
+def cached_query_vector(key: str) -> str | None:
+    return _vector_get(_query_vector_cache, key)
+
+
 def store_query_vector(key: str, literal: str) -> None:
-    _query_vector_cache[key] = literal
-    _query_vector_cache.move_to_end(key)
-    while len(_query_vector_cache) > _QUERY_VECTOR_CACHE_SIZE:
-        _query_vector_cache.popitem(last=False)
+    _vector_put(_query_vector_cache, key, literal)
+
+
+def image_vector_key(data: bytes, mime_type: str) -> str:
+    return hashlib.sha256(mime_type.encode() + b"\0" + data).hexdigest()
 
 
 def group_near_duplicates(
@@ -406,21 +423,30 @@ async def search_by_image(
     if len(data) > settings.max_upload_bytes:
         raise HTTPException(status_code=413, detail="Image exceeds the maximum upload size")
 
-    try:
-        embedder = get_embedder()
-        vector = await embedder.embed_image(data, file.content_type or "image/jpeg")
-    except EmbeddingRateLimited as exc:
-        logger.warning("Image embedding rate limited by the provider")
-        raise _provider_busy(exc) from None
-    except Exception:
-        logger.exception("Image embedding failed")
-        raise HTTPException(status_code=503, detail="Embedding unavailable") from None
+    # Stored before the scan, so retrying a search that was refused or timed out
+    # does not pay for a second embedding call.
+    mime_type = file.content_type or "image/jpeg"
+    key = image_vector_key(data, mime_type)
+    vector_literal = _vector_get(_image_vector_cache, key)
 
-    _check_dim(vector)
+    if vector_literal is None:
+        try:
+            embedder = get_embedder()
+            vector = await embedder.embed_image(data, mime_type)
+        except EmbeddingRateLimited as exc:
+            logger.warning("Image embedding rate limited by the provider")
+            raise _provider_busy(exc) from None
+        except Exception:
+            logger.exception("Image embedding failed")
+            raise HTTPException(status_code=503, detail="Embedding unavailable") from None
+
+        _check_dim(vector)
+        vector_literal = to_pgvector(vector)
+        _vector_put(_image_vector_cache, key, vector_literal)
 
     commodity_code = COMMODITY_CODE.get(commodity) if commodity else None
     items = await _nearest_by_vector(
-        to_pgvector(vector), limit=limit, commodity_code=commodity_code, exclude_cola_id=None
+        vector_literal, limit=limit, commodity_code=commodity_code, exclude_cola_id=None
     )
     return SearchResponse(items=items, total=len(items), page=1, page_size=limit)
 
