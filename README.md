@@ -582,14 +582,8 @@ and are only issued to jobs running in the `production` environment.
      identity name** created by the infra deploy: `<namePrefix>-app-id`
      (e.g. `ttb-pcr-app-id`).
 
-The old `AZURE_CREDENTIALS` and `ACR_PASSWORD` secrets and the `ACR_USERNAME`
-variable are no longer used: remove this repository's access to them. They are
-organization-level and the ACR is shared, so before the service principal's
-client secret and Contributor assignment are revoked and the ACR admin account
-is rotated or disabled, confirm with their owners which other repositories and
-apps still use them and move those off first. This app also keeps pulling with
-the ACR admin password until *infra* is re-run, so do that after the
-**Registry** (AcrPull) grant below and that re-run.
+The shared ACR's admin account is disabled. Leave it off: CI pushes with the
+deploy identity and each app pulls with its own.
 
 ### Provision, then deploy
 
@@ -615,8 +609,7 @@ the ACR admin password until *infra* is re-run, so do that after the
     ```
 
   - **Registry:** assign **AcrPull** to the identity on the shared ACR so the
-    app can pull its image (no registry password is stored). For an app
-    provisioned before this change, do this before re-running *infra*:
+    app can pull its image (no registry password is stored):
 
     ```bash
     az role assignment create \
