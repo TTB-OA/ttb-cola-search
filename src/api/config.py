@@ -66,6 +66,10 @@ class Settings(BaseSettings):
     # Map panning fires a viewport query per move; each one is a spatial scan.
     map_rate_limit: int = 120
     map_rate_window_seconds: int = 60
+    # Similar labels run the same ANN scan as the embedding searches, without
+    # the embedding call. A detail page view makes two requests.
+    similar_rate_limit: int = 60
+    similar_rate_window_seconds: int = 60
     # Only enable behind a reverse proxy that overwrites X-Forwarded-For;
     # otherwise clients can spoof the header and reset their own bucket.
     trust_forwarded_for: bool = True
@@ -108,7 +112,11 @@ class Settings(BaseSettings):
     # A cold HNSW scan on this disk runs 5-10 s and the page has no client-side
     # timeout, so a late answer beats a 504 while the index is out of cache.
     ann_statement_timeout_ms: int = 45000
-    # Describe results are cached per normalised query for this long. The
+    # ANN statements allowed to run at once per replica, kept well below
+    # postgres_pool_max so slow scans cannot starve every other query.
+    ann_max_concurrency: int = 4
+    # Describe results are cached per normalised query for this long (similar
+    # labels per id, scope and limit share the same TTL and size). The
     # embedding vector is already cached the same way; this saves the scan too,
     # which is the expensive half. Backfill adds labels continuously, so keep it
     # short enough that a repeated query sees them within the hour.

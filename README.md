@@ -129,6 +129,9 @@ All settings are read from the environment or `.env` (case-insensitive). See
 | `MAX_UPLOAD_BYTES` | `10485760` | image upload cap; over it returns HTTP 413 |
 | `IMAGE_SEARCH_RATE_LIMIT` | `10` | embedding-backed searches allowed per window, per client; one bucket shared by `/search/image` and `/search/describe` |
 | `IMAGE_SEARCH_RATE_WINDOW_SECONDS` | `60` | over the limit returns HTTP 429 + `Retry-After` |
+| `SIMILAR_RATE_LIMIT` | `60` | `/colas/{id}/similar` requests per window, per client; a detail page makes two |
+| `SIMILAR_RATE_WINDOW_SECONDS` | `60` | over the limit returns HTTP 429 + `Retry-After` |
+| `ANN_MAX_CONCURRENCY` | `4` | vector-search statements running at once per replica; others wait up to 5 s, then get HTTP 429 |
 | `TRUST_FORWARDED_FOR` | `true` | set `false` if not behind a trusted reverse proxy |
 
 **Map**
